@@ -1,0 +1,9 @@
+# Editor / OS noise
+*.swp
+*.swo
+.DS_Store
+.idea/
+.vscode/
+
+# Local override of the script
+sdash.local

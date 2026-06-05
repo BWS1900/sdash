@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+RED=$(tput setaf 1)
+GREEN=$(tput setaf 2)
+YELLOW=$(tput setaf 3)
+BLUE=$(tput setaf 4)
+BOLD=$(tput bold)
+RESET=$(tput sgr0)
+
+units() {
+    systemctl --no-legend --no-pager "$@" 2>/dev/null | head -100
+}
+
+interactive() {
+    while true; do
+        local failed=$(units --state=failed | wc -l)
+        local total=$(units | wc -l)
+        local active=$(units --state=active 2>/dev/null | wc -l)
+
+        sel=$(whiptail --title "Systemd Dashboard" --menu "\
+$active active  |  $failed failed  |  $total total" \
+            18 60 8 \
+            "1" "Live dashboard (watch)" \
+            "2" "Failed services" \
+            "3" "Service status" \
+            "4" "Start / Stop / Restart" \
+            "5" "Enable / Disable" \
+            "6" "Last 50 journal lines" \
+            "q" "Quit" 3>&2 2>&1 1>&3) || break
+
+        case "$sel" in
+            1)
+                clear
+                watch -n 2 -t -- "$0" 2>/dev/null
+                ;;
+            2)
+                text=$(units --state=failed 2>/dev/null)
+                whiptail --title "Failed Services" --msgbox "${text:-None}" 20 80 2>&1 >/dev/null
+                ;;
+            3)
+                srv=$(whiptail --inputbox "Service name:" 10 60 3>&2 2>&1 1>&3) || continue
+                [ -z "$srv" ] && continue
+                text=$(systemctl status "$srv" --no-pager -l 2>&1 | head -60)
+                whiptail --title "Status: $srv" --msgbox "$text" 25 100 2>&1 >/dev/null
+                ;;
+            4)
+                srv=$(whiptail --inputbox "Service name:" 10 60 3>&2 2>&1 1>&3) || continue
+                [ -z "$srv" ] && continue
+                act=$(whiptail --menu "Action for $srv:" 14 40 5 \
+                    "start" "Start" "stop" "Stop" "restart" "Restart" "reload" "Reload" 3>&2 2>&1 1>&3) || continue
+                [ -z "$act" ] && continue
+                sudo systemctl "$act" "$srv" 2>&1
+                whiptail --msgbox "systemctl $act $srv done" 8 50 2>&1 >/dev/null
+                ;;
+            5)
+                srv=$(whiptail --inputbox "Service name:" 10 60 3>&2 2>&1 1>&3) || continue
+                [ -z "$srv" ] && continue
+                act=$(whiptail --menu "Action for $srv:" 12 40 2 \
+                    "enable" "Enable" "disable" "Disable" 3>&2 2>&1 1>&3) || continue
+                [ -z "$act" ] && continue
+                sudo systemctl "$act" "$srv" 2>&1
+                whiptail --msgbox "systemctl $act $srv done" 8 50 2>&1 >/dev/null
+                ;;
+            6)
+                text=$(journalctl -n 50 --no-pager 2>&1)
+                whiptail --title "Journal (last 50)" --msgbox "$text" 30 120 2>&1 >/dev/null
+                ;;
+            q|"") break ;;
+        esac
+    done
+    clear
+}
+
+dashboard() {
+    local cols=$(tput cols 2>/dev/null || echo 80)
+    local all_output
+
+    printf "\n  %s%sSystemd Dashboard%s  %sDebian Trixie%s\n\n" "$BOLD" "$BLUE" "$RESET" "$YELLOW" "$RESET"
+
+    all_output=$(units)
+    local total=$(echo "$all_output" | wc -l)
+    local active=$(echo "$all_output" | awk '{print $3}' | grep -c "^active$" || true)
+    local inactive=$(echo "$all_output" | awk '{print $3}' | grep -c "^inactive$" || true)
+    local failed=$(echo "$all_output" | awk '{print $3}' | grep -c "^failed$" || true)
+
+    printf "  %s●%s Active: %-4d  %s○%s Inactive: %-4d  %s●%s Failed: %-4d  ◌ Total: %-4d\n" \
+        "$GREEN" "$RESET" "$active" \
+        "$YELLOW" "$RESET" "$inactive" \
+        "$RED" "$RESET" "$failed" \
+        "$total"
+
+    printf "\n  %s%-30s %-10s %s%s\n" "$BOLD$BLUE" "UNIT" "ACTIVE" "DESCRIPTION" "$RESET"
+    printf "  %s" "$BLUE"; for ((i=0; i<cols-4; i++)); do printf '─'; done; printf "%s\n" "$RESET"
+
+    local fmt="  %s %-30s %-10s %s\n"
+
+    while IFS= read -r line; do
+        [ -z "$line" ] && continue
+        local name=$(awk '{print $1}' <<<"$line")
+        local state=$(awk '{print $3}' <<<"$line")
+        local desc=$(awk '{for(i=5;i<=NF;i++) printf "%s ", $i; print ""}' <<<"$line" | sed 's/ *$//')
+        case "$state" in
+            running|active)   printf "$fmt" "${GREEN}●${RESET}" "${name:0:30}" "$state" "${desc:0:$((cols-55))}" ;;
+            failed)          printf "$fmt" "${RED}●${RESET}" "${name:0:30}" "$state" "${desc:0:$((cols-55))}" ;;
+            *)               printf "$fmt" "${YELLOW}○${RESET}" "${name:0:30}" "$state" "${desc:0:$((cols-55))}" ;;
+        esac
+    done <<<"$all_output"
+}
+
+case "${1:-}" in
+    -i|--interactive|--menu) interactive ;;
+    -h|--help)
+        echo "Usage: sdash [OPTION]"
+        echo "  (no option)   Live-updating dashboard (run with watch)"
+        echo "  -i, --menu    Interactive whiptail menu"
+        echo "  -h, --help    Show this help"
+        ;;
+    *) dashboard ;;
+esac
